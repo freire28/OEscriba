@@ -1,4 +1,4 @@
-@page "/pedidos"
+﻿@page "/pedidos"
 @model PedidosModel
 @{
     ViewData["Title"] = "Pedidos";
@@ -9,31 +9,35 @@
     <div class="col-12 col-md">
         <span class="form-label small mb-1 d-block text-muted">Visualização</span>
         <div class="d-flex flex-wrap gap-1 align-items-center">
-            <div class="btn-group btn-group-sm" role="group">
-                <a class="btn @(Model.ModoCards ? "btn-outline-primary" : "btn-primary")"
-                   asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.Di" asp-route-df="@Model.Df" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-p="1" asp-route-v="g">Grid</a>
-                <a class="btn @(Model.ModoCards ? "btn-primary" : "btn-outline-primary")"
-                   asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.Di" asp-route-df="@Model.Df" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-p="1" asp-route-v="c">Cards</a>
+            <div class="btn-group btn-group-sm" role="group" aria-label="Visualização">
+                <button type="button" id="btn-view-grid" class="btn @(!Model.ModoCards && !Model.ModoGrafico ? "btn-primary" : "btn-outline-primary")">Grid</button>
+                <button type="button" id="btn-view-cards" class="btn @(Model.ModoCards && !Model.ModoGrafico ? "btn-primary" : "btn-outline-primary")">Cards</button>
+                @if (Model.Buscar == "1" && string.IsNullOrWhiteSpace(Model.Erro) && Model.UfsResumo.Count > 0)
+                {
+                    <button type="button" id="btn-view-chart" class="btn @(Model.ModoGrafico ? "btn-primary" : "btn-outline-primary")">Gráfico</button>
+                }
             </div>
             @if (Model.Buscar == "1")
             {
                 <a class="btn btn-success btn-sm" asp-page="/Pedidos" asp-page-handler="Exportar"
-                   asp-route-buscar="1" asp-route-di="@Model.Di" asp-route-df="@Model.Df" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-v="@Model.V"
+                   asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-ord="@Model.Ord" asp-route-desc="@Model.Desc"
                    title="Exporta todos os registros do filtro atual">Excel</a>
             }
         </div>
     </div>
     @if (Model.Buscar == "1" && string.IsNullOrWhiteSpace(Model.Erro))
     {
-        <div class="col-12 col-md-auto ms-md-auto text-md-end border border-secondary-subtle rounded px-3 py-3 bg-light">
-            <div class="row row-cols-1 row-cols-sm-2 row-cols-md-1 g-3 g-md-2">
+        <div class="col-12 col-lg-5 col-xl-4 ms-lg-auto text-md-end border border-secondary-subtle rounded px-2 px-md-3 py-2 bg-light">
+            <div class="row g-2">
                 <div class="col">
                     <span class="small text-muted d-block mb-1">Total valor venda</span>
-                    <span class="fw-bold fs-4 lh-sm d-block">@PedidosViewFormat.Currency(Model.TotalValorVenda)</span>
+                    <span class="fw-bold fs-5 lh-sm d-block">@PedidosViewFormat.Currency(Model.TotalValorVenda)</span>
                 </div>
-                <div class="col">
-                    <span class="small text-muted d-block mb-1">Total MC</span>
-                    <span class="fw-bold fs-4 lh-sm d-block @(Model.TotalMc < 0m ? "text-danger" : null)">@PedidosViewFormat.Currency(Model.TotalMc)</span>
+                <div class="col-12 d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                    <span class="small text-muted mb-0">Total MC / MC %</span>
+                    <span class="fw-bold fs-6 lh-sm @(Model.TotalMc < 0m ? "text-danger" : null)">
+                        @PedidosViewFormat.Currency(Model.TotalMc) · @PedidosViewFormat.Percent(Model.TotalMcPercent)
+                    </span>
                 </div>
             </div>
         </div>
@@ -45,29 +49,54 @@
     <div class="alert alert-warning py-2 small">Exportação Excel: @ee</div>
 }
 
-<form method="get" class="row g-2 g-md-3 align-items-end mb-3">
+<form id="pedidos-filtro-form" method="get" class="row g-2 g-md-3 align-items-end flex-lg-nowrap mb-3">
     <input type="hidden" name="buscar" value="1" />
+    <div class="col-12 col-md-4 col-lg-2">
+        <label class="form-label small mb-0">Nº e-commerce</label>
+        <input name="numeroEcommerce" class="form-control form-control-sm" placeholder="Contém…" maxlength="50" value="@Model.NumeroEcommerce" />
+    </div>
     <div class="col-12 col-sm-6 col-md-3 col-lg-2">
         <label class="form-label small mb-0">Data pedido (de)</label>
-        <input type="date" name="di" class="form-control form-control-sm" value="@(Model.Di?.ToString("yyyy-MM-dd"))" />
+        <input id="pedidos-filtro-di" type="date" name="di" class="form-control form-control-sm" value="@(Model.Di?.ToString("yyyy-MM-dd"))" />
     </div>
     <div class="col-12 col-sm-6 col-md-3 col-lg-2">
         <label class="form-label small mb-0">Data pedido (até)</label>
-        <input type="date" name="df" class="form-control form-control-sm" value="@(Model.Df?.ToString("yyyy-MM-dd"))" />
+        <input id="pedidos-filtro-df" type="date" name="df" class="form-control form-control-sm" value="@(Model.Df?.ToString("yyyy-MM-dd"))" />
     </div>
     <div class="col-12 col-sm-4 col-md-2 col-lg-1">
         <label class="form-label small mb-0">UF</label>
-        <input name="uf" class="form-control form-control-sm text-uppercase" maxlength="2" placeholder="SP" value="@Model.Uf" />
+        <select name="uf" class="form-select form-select-sm">
+            <option value="">Todas</option>
+            @foreach (var uf in Model.UfsDisponiveis)
+            {
+                if (string.Equals(Model.Uf, uf, StringComparison.OrdinalIgnoreCase))
+                {
+                    <option value="@uf" selected>@uf</option>
+                }
+                else
+                {
+                    <option value="@uf">@uf</option>
+                }
+            }
+        </select>
     </div>
-    <div class="col-12 col-md-4 col-lg-3">
+    <div class="col-12 col-md-4 col-lg">
         <label class="form-label small mb-0">Cliente</label>
         <input name="cliente" class="form-control form-control-sm" placeholder="Parte do nome" value="@Model.Cliente" />
     </div>
-    <input type="hidden" name="v" value="@Model.V" />
-    <div class="col-12 col-md-auto d-grid d-sm-flex flex-sm-wrap gap-1">
-        <button type="submit" class="btn btn-primary btn-sm">Filtrar</button>
-        <a class="btn btn-outline-secondary btn-sm" asp-page="/Pedidos" title="Remove filtros e volta à tela inicial">Limpar filtros</a>
+    <div class="col-12 col-lg-auto d-flex flex-wrap align-items-end gap-2 flex-shrink-0">
+        <div class="form-check mb-0">
+            <input class="form-check-input" type="checkbox" id="mcNegativa" name="mcNegativa" value="true" checked="@Model.McNegativa" />
+            <label class="form-check-label small" for="mcNegativa">Somente MC negativa</label>
+        </div>
+        <div class="d-flex flex-wrap gap-1">
+            <button type="submit" class="btn btn-primary btn-sm">Filtrar</button>
+            <a class="btn btn-outline-secondary btn-sm" asp-page="/Pedidos" title="Remove filtros e volta à tela inicial">Limpar filtros</a>
+        </div>
     </div>
+    <input type="hidden" name="v" value="@Model.V" />
+    <input type="hidden" name="ord" value="@Model.Ord" />
+    <input type="hidden" name="desc" value="@Model.Desc.ToString().ToLowerInvariant()" />
 </form>
 
 @if (!string.IsNullOrWhiteSpace(Model.Erro))
@@ -88,8 +117,102 @@ else if (Model.Linhas.Count == 0)
 }
 else
 {
-    @if (!Model.ModoCards)
+    @if (Model.UfsResumo.Count > 0)
     {
+        <div id="pedidos-grafico-ufs" class="mb-3 @(Model.ModoGrafico ? "pedidos-grafico-modo-foco" : "d-none")">
+            <div class="border border-secondary-subtle rounded px-3 py-3 bg-light">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                    <div class="small text-muted mb-0">Pedidos por UF (filtro atual)</div>
+                    <div class="btn-group btn-group-sm" role="group" aria-label="Tipo de gráfico">
+                        <button type="button" id="btn-chart-bars" class="btn btn-primary">Barras</button>
+                        <button type="button" id="btn-chart-pie" class="btn btn-outline-primary">Pizza</button>
+                    </div>
+                </div>
+                @{
+                    var totalPedidosUf = Model.UfsResumo.Sum(x => x.Quantidade);
+                    var coresPizza = new[] { "#0d6efd", "#20c997", "#fd7e14", "#6f42c1", "#dc3545", "#198754", "#0dcaf0", "#ffc107", "#6610f2", "#6c757d" };
+                    var pieCi = System.Globalization.CultureInfo.InvariantCulture;
+                    const double pieCx = 50d;
+                    const double pieCy = 50d;
+                    const double pieR = 48d;
+                    const double pieLabelR = 30d;
+                    const double pieMinAngleDegParaTexto = 10d;
+                }
+
+                <div id="pedidos-chart-bars">
+                    @foreach (var uf in Model.UfsResumo)
+                    {
+                        var pct = Model.MaiorQtdUf == 0 ? 0 : (uf.Quantidade * 100m / Model.MaiorQtdUf);
+                        <div class="uf-chart-row mb-2">
+                            <div class="d-flex justify-content-between align-items-baseline gap-2">
+                                <span class="fw-semibold">@uf.Uf</span>
+                                <span class="small text-muted">@uf.Quantidade pedido(s) · @PedidosViewFormat.Currency(uf.TotalValorVenda)</span>
+                            </div>
+                            <div class="progress pedidos-chart-bar-track" style="height: 8px;">
+                                <div class="progress-bar bg-primary" style="width:@pct.ToString(System.Globalization.CultureInfo.InvariantCulture)%"></div>
+                            </div>
+                        </div>
+                    }
+                </div>
+
+                <div id="pedidos-chart-pie" class="d-none">
+                    <div class="pedidos-pizza-wrap mx-auto">
+                        <svg class="pedidos-pizza-svg" viewBox="0 0 100 100" role="img" aria-label="Gráfico de pizza por UF">
+                            @{
+                                var cumQtd = 0;
+                            }
+                            @if (totalPedidosUf == 0)
+                            {
+                                <circle cx="@pieCx.ToString(pieCi)" cy="@pieCy.ToString(pieCi)" r="@pieR.ToString(pieCi)" fill="#dee2e6" />
+                            }
+                            else if (Model.UfsResumo.Count == 1)
+                            {
+                                var u0 = Model.UfsResumo[0];
+                                var cor0 = coresPizza[0];
+                                var linhaPizza0 = $"{u0.Quantidade} ped · {PedidosViewFormat.Percent(100m)}";
+                                <circle cx="@pieCx.ToString(pieCi)" cy="@pieCy.ToString(pieCi)" r="@pieR.ToString(pieCi)" fill="@cor0" stroke="#fff" stroke-width="1" />
+                                @Html.Raw("<text class=\"pedidos-pizza-label\" x=\"" + pieCx.ToString(pieCi) + "\" y=\"" + (pieCy - 4).ToString(pieCi) + "\" text-anchor=\"middle\">" + System.Net.WebUtility.HtmlEncode(u0.Uf) + "</text>")
+                                @Html.Raw("<text class=\"pedidos-pizza-sublabel\" x=\"" + pieCx.ToString(pieCi) + "\" y=\"" + (pieCy + 9).ToString(pieCi) + "\" text-anchor=\"middle\">" + System.Net.WebUtility.HtmlEncode(linhaPizza0) + "</text>")
+                            }
+                            else
+                            {
+                                @for (var i = 0; i < Model.UfsResumo.Count; i++)
+                                {
+                                    var ufRow = Model.UfsResumo[i];
+                                    var frac0 = (double)cumQtd / totalPedidosUf;
+                                    cumQtd += ufRow.Quantidade;
+                                    var frac1 = (double)cumQtd / totalPedidosUf;
+                                    var a0 = -Math.PI / 2d + 2d * Math.PI * frac0;
+                                    var a1 = -Math.PI / 2d + 2d * Math.PI * frac1;
+                                    var x1 = pieCx + pieR * Math.Cos(a0);
+                                    var y1 = pieCy + pieR * Math.Sin(a0);
+                                    var x2 = pieCx + pieR * Math.Cos(a1);
+                                    var y2 = pieCy + pieR * Math.Sin(a1);
+                                    var largeArc = (a1 - a0) > Math.PI ? 1 : 0;
+                                    var d = $"M {pieCx.ToString(pieCi)} {pieCy.ToString(pieCi)} L {x1.ToString(pieCi)} {y1.ToString(pieCi)} A {pieR.ToString(pieCi)} {pieR.ToString(pieCi)} 0 {largeArc} 1 {x2.ToString(pieCi)} {y2.ToString(pieCi)} Z";
+                                    var cor = coresPizza[i % coresPizza.Length];
+                                    var pctFatia = totalPedidosUf == 0 ? 0m : (ufRow.Quantidade * 100m / totalPedidosUf);
+                                    var graus = (a1 - a0) * 180d / Math.PI;
+                                    var mid = (a0 + a1) / 2d;
+                                    var tx = pieCx + pieLabelR * Math.Cos(mid);
+                                    var ty = pieCy + pieLabelR * Math.Sin(mid);
+                                    <path fill="@cor" stroke="#fff" stroke-width="0.75" d="@d" />
+                                    @if (graus >= pieMinAngleDegParaTexto)
+                                    {
+                                        var linhaPizzaFatia = $"{ufRow.Quantidade} ped · {PedidosViewFormat.Percent(pctFatia)}";
+                                        @Html.Raw("<text class=\"pedidos-pizza-label\" x=\"" + tx.ToString(pieCi) + "\" y=\"" + (ty - 4).ToString(pieCi) + "\" text-anchor=\"middle\">" + System.Net.WebUtility.HtmlEncode(ufRow.Uf) + "</text>")
+                                        @Html.Raw("<text class=\"pedidos-pizza-sublabel\" x=\"" + tx.ToString(pieCi) + "\" y=\"" + (ty + 9).ToString(pieCi) + "\" text-anchor=\"middle\">" + System.Net.WebUtility.HtmlEncode(linhaPizzaFatia) + "</text>")
+                                    }
+                                }
+                            }
+                        </svg>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+
+    <div id="pedidos-grid-section" class="@((Model.ModoCards || Model.ModoGrafico) ? "d-none" : null)">
         <div id="pedidos-grid-nav" class="pedidos-tabela-wrap mt-3 pedidos-grid-nav-wrap mcoe-scroll-x" tabindex="0">
             <p class="small text-muted mb-1 d-none d-md-block">Clique no <strong>Nº e-com.</strong> ou dê <strong>duplo clique</strong> na linha para ver o detalhe.</p>
             <p class="small text-muted mb-1 d-md-none">Toque em <strong>Nº e-com.</strong> ou dê <strong>duplo toque</strong> na linha para ver o detalhe completo.</p>
@@ -101,23 +224,80 @@ else
                     <col class="col-uf" />
                     <col class="col-val" /><col class="col-val" /><col class="col-val" />
                     <col class="col-val" /><col class="col-val" /><col class="col-val" /><col class="col-val" />
-                    <col class="col-val" /><col class="col-val" />
+                    <col class="col-val" /><col class="col-val" /><col class="col-val" />
                 </colgroup>
                 <thead>
                     <tr>
-                        <th scope="col">Nº e-com.</th>
-                        <th scope="col" class="text-nowrap d-none d-md-table-cell">Data pedido</th>
-                        <th scope="col">Cliente</th>
-                        <th scope="col" class="text-center d-none d-md-table-cell">UF</th>
-                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell">V. venda</th>
-                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell">Taxa MP</th>
-                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell">Frete</th>
-                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell">ICMS</th>
-                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell">PIS</th>
-                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell">COFINS</th>
-                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell">DIFAL</th>
-                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell">P. custo</th>
-                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell">MC</th>
+                        <th scope="col" class="pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="ecom" asp-route-desc='@Model.ProximoDesc("ecom")'>Nº e-com.@(Model.SortGlyph("ecom"))</a>
+                        </th>
+                        <th scope="col" class="text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="dt" asp-route-desc='@Model.ProximoDesc("dt")'>Data pedido@(Model.SortGlyph("dt"))</a>
+                        </th>
+                        <th scope="col" class="pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="cli" asp-route-desc='@Model.ProximoDesc("cli")'>Cliente@(Model.SortGlyph("cli"))</a>
+                        </th>
+                        <th scope="col" class="text-center d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-center"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="uf" asp-route-desc='@Model.ProximoDesc("uf")'>UF@(Model.SortGlyph("uf"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="vv" asp-route-desc='@Model.ProximoDesc("vv")'>V. venda@(Model.SortGlyph("vv"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="mp" asp-route-desc='@Model.ProximoDesc("mp")'>Taxa MP@(Model.SortGlyph("mp"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="fr" asp-route-desc='@Model.ProximoDesc("fr")'>Frete@(Model.SortGlyph("fr"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="icms" asp-route-desc='@Model.ProximoDesc("icms")'>ICMS@(Model.SortGlyph("icms"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="pis" asp-route-desc='@Model.ProximoDesc("pis")'>PIS@(Model.SortGlyph("pis"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="cofins" asp-route-desc='@Model.ProximoDesc("cofins")'>COFINS@(Model.SortGlyph("cofins"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="difal" asp-route-desc='@Model.ProximoDesc("difal")'>DIFAL@(Model.SortGlyph("difal"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="custo" asp-route-desc='@Model.ProximoDesc("custo")'>P. custo@(Model.SortGlyph("custo"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="mc" asp-route-desc='@Model.ProximoDesc("mc")'>MC@(Model.SortGlyph("mc"))</a>
+                        </th>
+                        <th scope="col" class="text-end text-nowrap d-none d-md-table-cell pedidos-th-sort-wrap">
+                            <a class="pedidos-th-sort justify-content-end"
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-p="1"
+                               asp-route-ord="mcp" asp-route-desc='@Model.ProximoDesc("mcp")'>MC %@(Model.SortGlyph("mcp"))</a>
+                        </th>
                     </tr>
                 </thead>
                 <tbody>
@@ -139,14 +319,15 @@ else
                         <td class="text-end text-nowrap d-none d-md-table-cell">@PedidosViewFormat.Currency(linha.Dados.Difal)</td>
                         <td class="text-end text-nowrap d-none d-md-table-cell">@PedidosViewFormat.Currency(linha.PrecoCustoTotal)</td>
                         <td class="text-end text-nowrap d-none d-md-table-cell">@PedidosViewFormat.Mc(linha.Mc)</td>
+                        <td class="text-end text-nowrap d-none d-md-table-cell">@PedidosViewFormat.Percent(PedidosViewFormat.McPercent(linha.Mc, linha.Dados.ValorVenda))</td>
                     </tr>
                 }
                 </tbody>
             </table>
         </div>
-    }
-    else
-    {
+    </div>
+
+    <div id="pedidos-cards-section" class="@((!Model.ModoCards || Model.ModoGrafico) ? "d-none" : null)">
         <p class="small text-muted mt-3 mb-0 d-none d-md-block">Duplo clique no card para ver o detalhe.</p>
         <p class="small text-muted mt-3 mb-0 d-md-none">Duplo toque no card para ver o detalhe.</p>
         <div class="row row-cols-1 row-cols-lg-3 g-3 mt-2 pedidos-cards-grid">
@@ -185,13 +366,14 @@ else
                                     <div class="d-flex justify-content-between py-1 pedidos-card-linha"><span class="text-muted">DIFAL</span><span class="fw-bold text-nowrap text-end">@PedidosViewFormat.Currency(linha.Dados.Difal)</span></div>
                                     <div class="d-flex justify-content-between py-1 pedidos-card-linha"><span class="text-muted">P. custo</span><span class="fw-bold text-nowrap text-end">@PedidosViewFormat.Currency(linha.PrecoCustoTotal)</span></div>
                                     <div class="d-flex justify-content-between py-1 pedidos-card-linha"><span class="text-muted">MC</span><span class="fw-bold text-nowrap text-end">@PedidosViewFormat.Mc(linha.Mc)</span></div>
+                                    <div class="d-flex justify-content-between py-1 pedidos-card-linha"><span class="text-muted">MC %</span><span class="fw-bold text-nowrap text-end">@PedidosViewFormat.Percent(PedidosViewFormat.McPercent(linha.Mc, linha.Dados.ValorVenda))</span></div>
                                 </div>
                             </div>
                         </div>
                 </div>
             }
         </div>
-    }
+    </div>
 
     <script type="application/json" id="pedidos-modal-json">@Html.Raw(Model.LinhasModalJson)</script>
 
@@ -237,7 +419,7 @@ else
         </div>
     </div>
 
-    <div class="mt-2 small">
+    <div id="pedidos-paginacao-wrap" class="mt-2 small @(Model.ModoGrafico ? "d-none" : null)">
         <p class="text-center text-muted mb-2 mb-md-3">
             @if (Model.TotalRegistros == 0)
             {
@@ -245,18 +427,18 @@ else
             }
             else
             {
-                <text>Mostrando @Model.PrimeiroItemPagina–@Model.UltimoItemPagina de @Model.TotalRegistros registro(s).</text>
+                <text>Mostrando @Model.PrimeiroItemPagina-@Model.UltimoItemPagina de @Model.TotalRegistros registro(s).</text>
             }
         </p>
         <nav class="d-flex flex-column align-items-center gap-2" aria-label="Paginação">
             <ul class="pagination pagination-sm mb-0 flex-wrap justify-content-center">
                 <li class="page-item @(Model.PaginaEfetiva <= 1 || Model.TotalRegistros == 0 ? "disabled" : null)">
                     <a class="page-link py-1" title="Primeira página"
-                       asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.Di" asp-route-df="@Model.Df" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-v="@Model.V" asp-route-p="1">«</a>
+                       asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-ord="@Model.Ord" asp-route-desc="@Model.Desc" asp-route-p="1">«</a>
                 </li>
                 <li class="page-item @(Model.PaginaEfetiva <= 1 || Model.TotalRegistros == 0 ? "disabled" : null)">
                     <a class="page-link py-1" title="Página anterior"
-                       asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.Di" asp-route-df="@Model.Df" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-v="@Model.V" asp-route-p="@(Model.PaginaEfetiva - 1)">‹</a>
+                       asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-ord="@Model.Ord" asp-route-desc="@Model.Desc" asp-route-p="@(Model.PaginaEfetiva - 1)">‹</a>
                 </li>
                 @foreach (var pg in Model.PaginasParaExibir())
                 {
@@ -268,17 +450,17 @@ else
                     {
                         <li class="page-item">
                             <a class="page-link py-1 px-2"
-                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.Di" asp-route-df="@Model.Df" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-v="@Model.V" asp-route-p="@pg">@pg</a>
+                               asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-ord="@Model.Ord" asp-route-desc="@Model.Desc" asp-route-p="@pg">@pg</a>
                         </li>
                     }
                 }
                 <li class="page-item @(Model.PaginaEfetiva >= Model.TotalPaginas || Model.TotalRegistros == 0 ? "disabled" : null)">
                     <a class="page-link py-1"
-                       asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.Di" asp-route-df="@Model.Df" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-v="@Model.V" asp-route-p="@(Model.PaginaEfetiva + 1)">›</a>
+                       asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-ord="@Model.Ord" asp-route-desc="@Model.Desc" asp-route-p="@(Model.PaginaEfetiva + 1)">›</a>
                 </li>
                 <li class="page-item @(Model.PaginaEfetiva >= Model.TotalPaginas || Model.TotalRegistros == 0 ? "disabled" : null)">
                     <a class="page-link py-1"
-                       asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.Di" asp-route-df="@Model.Df" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-v="@Model.V" asp-route-p="@Model.TotalPaginas">»</a>
+                       asp-page="/Pedidos" asp-route-buscar="1" asp-route-di="@Model.DiIso" asp-route-df="@Model.DfIso" asp-route-uf="@Model.Uf" asp-route-cliente="@Model.Cliente" asp-route-numeroEcommerce="@Model.NumeroEcommerce" asp-route-mcNegativa="@Model.McNegativa" asp-route-v="@Model.V" asp-route-ord="@Model.Ord" asp-route-desc="@Model.Desc" asp-route-p="@Model.TotalPaginas">»</a>
                 </li>
             </ul>
             <div class="d-flex flex-wrap align-items-center justify-content-center gap-2">
@@ -295,6 +477,21 @@ else
         .pedidos-detalhe-mc-bloco .text-danger { color: var(--bs-danger) !important; }
         .pedidos-tabela { table-layout: fixed; width: 100%; font-size: 0.78rem; }
         .pedidos-tabela thead th, .pedidos-tabela tbody td { padding: 0.2rem 0.3rem; vertical-align: middle; }
+        .pedidos-th-sort-wrap { padding: 0.15rem 0.25rem; vertical-align: middle; }
+        .pedidos-th-sort {
+            display: flex;
+            align-items: center;
+            gap: 0.15rem;
+            width: 100%;
+            min-height: 1.5rem;
+            color: inherit;
+            text-decoration: none;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .pedidos-th-sort:hover { text-decoration: underline; }
+        th.pedidos-th-sort-wrap .pedidos-th-sort.justify-content-end { justify-content: flex-end; }
+        th.pedidos-th-sort-wrap .pedidos-th-sort.justify-content-center { justify-content: center; }
         .pedidos-tabela .col-ecom { width: 20%; min-width: 6.5rem; }
         .pedidos-tabela .col-data-pedido { width: 7%; min-width: 4.5rem; }
         .pedidos-tabela .col-cliente { width: 26%; min-width: 6rem; }
@@ -309,33 +506,137 @@ else
         .pedidos-cards-grid .card.border-danger { background-color: rgba(var(--bs-danger-rgb), 0.08); }
         .pedidos-card-linha { min-height: 1.35rem; }
         .pedidos-card-valores .pedidos-card-linha + .pedidos-card-linha { border-top: 1px solid var(--bs-border-color-translucent); }
+        .pedidos-grafico-modo-foco .pedidos-pizza-wrap {
+            width: min(92vw, 520px);
+            height: min(92vw, 520px);
+            flex: 0 0 auto;
+            max-width: 520px;
+        }
+        .pedidos-grafico-modo-foco .pedidos-pizza-label { font-size: 7px; }
+        .pedidos-grafico-modo-foco .pedidos-pizza-sublabel { font-size: 6px; }
+        .pedidos-grafico-modo-foco .pedidos-chart-bar-track { height: 14px !important; }
+        .pedidos-pizza-wrap { width: 260px; height: 260px; flex: 0 0 260px; }
+        .pedidos-pizza-svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+            filter: drop-shadow(0 1px 2px rgba(0,0,0,0.08));
+        }
+        .pedidos-pizza-label {
+            font-size: 5.5px;
+            font-weight: 700;
+            fill: #fff;
+            paint-order: stroke;
+            stroke: rgba(0,0,0,0.35);
+            stroke-width: 0.35px;
+        }
+        .pedidos-pizza-sublabel {
+            font-size: 4.5px;
+            font-weight: 600;
+            fill: #fff;
+            paint-order: stroke;
+            stroke: rgba(0,0,0,0.35);
+            stroke-width: 0.3px;
+        }
+        @@media (max-width: 767.98px) {
+            .pedidos-pizza-wrap { width: 220px; height: 220px; flex-basis: 220px; }
+            .pedidos-grafico-modo-foco .pedidos-pizza-wrap {
+                width: min(94vw, 380px);
+                height: min(94vw, 380px);
+            }
+        }
     </style>
 }
 
 @section Scripts {
-    @if (Model.Buscar == "1" && Model.Linhas.Count > 0)
+    @if (Model.Buscar == "1" && string.IsNullOrWhiteSpace(Model.Erro))
     {
         <script>
             document.addEventListener('DOMContentLoaded', function () {
-                @if (!Model.ModoCards)
-                {
-                    <text>
+                var gridTable = document.getElementById('pedidos-grid-resizable');
+                if (gridTable) {
                     try {
                         pedidosGridResize.init('pedidos-grid-resizable');
                         if (typeof pedidosGridNav !== 'undefined' && pedidosGridNav.setupKeyboard)
                             pedidosGridNav.setupKeyboard('pedidos-grid-nav');
                     } catch (e) { }
-                    </text>
                 }
+
+                var gridSection = document.getElementById('pedidos-grid-section');
+                var cardsSection = document.getElementById('pedidos-cards-section');
+                var chartHost = document.getElementById('pedidos-grafico-ufs');
+                var pagWrap = document.getElementById('pedidos-paginacao-wrap');
+                var btnViewGrid = document.getElementById('btn-view-grid');
+                var btnViewCards = document.getElementById('btn-view-cards');
+                var btnViewChart = document.getElementById('btn-view-chart');
+                var inputV = document.querySelector('input[name="v"]');
+
+                function setView(v) {
+                    if (v === 'graf' && !chartHost)
+                        v = 'g';
+                    var isGraf = v === 'graf';
+                    var cards = v === 'c' && !isGraf;
+                    if (gridSection) gridSection.classList.toggle('d-none', cards || isGraf);
+                    if (cardsSection) cardsSection.classList.toggle('d-none', !cards || isGraf);
+                    if (chartHost) {
+                        chartHost.classList.toggle('d-none', !isGraf);
+                        chartHost.classList.toggle('pedidos-grafico-modo-foco', isGraf);
+                    }
+                    if (pagWrap) pagWrap.classList.toggle('d-none', isGraf);
+                    if (btnViewGrid) {
+                        btnViewGrid.classList.toggle('btn-primary', v === 'g' && !isGraf);
+                        btnViewGrid.classList.toggle('btn-outline-primary', !(v === 'g' && !isGraf));
+                    }
+                    if (btnViewCards) {
+                        btnViewCards.classList.toggle('btn-primary', cards);
+                        btnViewCards.classList.toggle('btn-outline-primary', !cards);
+                    }
+                    if (btnViewChart) {
+                        btnViewChart.classList.toggle('btn-primary', isGraf);
+                        btnViewChart.classList.toggle('btn-outline-primary', !isGraf);
+                    }
+                    if (inputV) inputV.value = isGraf ? 'graf' : (cards ? 'c' : 'g');
+                }
+
+                if (btnViewGrid) btnViewGrid.addEventListener('click', function () { setView('g'); });
+                if (btnViewCards) btnViewCards.addEventListener('click', function () { setView('c'); });
+                if (btnViewChart) btnViewChart.addEventListener('click', function () { setView('graf'); });
+                var rawV = (inputV && inputV.value) ? inputV.value.trim().toLowerCase() : 'g';
+                if (rawV === 'graf' && chartHost) setView('graf');
+                else if (rawV === 'c') setView('c');
+                else setView('g');
+
+                var chartBars = document.getElementById('pedidos-chart-bars');
+                var chartPie = document.getElementById('pedidos-chart-pie');
+                var btnChartBars = document.getElementById('btn-chart-bars');
+                var btnChartPie = document.getElementById('btn-chart-pie');
+                function setChart(kind) {
+                    var pie = kind === 'pie';
+                    if (chartBars) chartBars.classList.toggle('d-none', pie);
+                    if (chartPie) chartPie.classList.toggle('d-none', !pie);
+                    if (btnChartBars) {
+                        btnChartBars.classList.toggle('btn-primary', !pie);
+                        btnChartBars.classList.toggle('btn-outline-primary', pie);
+                    }
+                    if (btnChartPie) {
+                        btnChartPie.classList.toggle('btn-primary', pie);
+                        btnChartPie.classList.toggle('btn-outline-primary', !pie);
+                    }
+                }
+                if (btnChartBars) btnChartBars.addEventListener('click', function () { setChart('bars'); });
+                if (btnChartPie) btnChartPie.addEventListener('click', function () { setChart('pie'); });
+                setChart('bars');
 
                 var jsonEl = document.getElementById('pedidos-modal-json');
                 var modalEl = document.getElementById('pedidoDetalheModal');
-                if (!jsonEl || !modalEl || typeof bootstrap === 'undefined') return;
+                if (!jsonEl || !modalEl || typeof bootstrap === 'undefined')
+                    return;
 
                 var rows = JSON.parse(jsonEl.textContent);
                 var byId = new Map(rows.map(function (r) { return [r.id, r]; }));
                 var brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
                 function fmt(v) { return v == null ? '—' : brl.format(v); }
+                function fmtPct(v) { return v == null ? '—' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '%'; }
                 function txt(s) { return !s ? '—' : String(s); }
                 var dtf = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
                 function fmtData(iso) {
@@ -362,7 +663,14 @@ else
                     document.getElementById('m-difal').textContent = fmt(r.difal);
                     document.getElementById('m-custo').textContent = fmt(r.precoCustoTotal);
                     var mcEl = document.getElementById('m-mc');
-                    mcEl.textContent = r.mc == null ? '—' : brl.format(r.mc);
+                    if (r.mc == null) {
+                        mcEl.textContent = '—';
+                    } else {
+                        var mcPctTxt = fmtPct(r.mcPercent);
+                        mcEl.textContent = mcPctTxt === '—'
+                            ? brl.format(r.mc)
+                            : (brl.format(r.mc) + ' (' + mcPctTxt + ')');
+                    }
                     mcEl.classList.toggle('text-danger', r.mc != null && r.mc < 0);
                 }
 
@@ -398,4 +706,70 @@ else
             });
         </script>
     }
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            var maxDiasInclusive = 31;
+            var form = document.getElementById('pedidos-filtro-form');
+            var di = document.getElementById('pedidos-filtro-di');
+            var df = document.getElementById('pedidos-filtro-df');
+            if (!form || !di || !df) return;
+
+            function ymd(d) {
+                var y = d.getFullYear(), m = d.getMonth() + 1, day = d.getDate();
+                return y + '-' + String(m).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+            }
+            function parseYmd(s) {
+                if (!s) return null;
+                var p = s.split('-');
+                if (p.length !== 3) return null;
+                var d = new Date(+p[0], +p[1] - 1, +p[2]);
+                return isNaN(d.getTime()) ? null : d;
+            }
+            function addDays(date, n) {
+                var d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+                d.setDate(d.getDate() + n);
+                return d;
+            }
+            function limparLimites() {
+                di.removeAttribute('min'); di.removeAttribute('max');
+                df.removeAttribute('min'); df.removeAttribute('max');
+            }
+            function aplicarLimites() {
+                limparLimites();
+                var d1 = parseYmd(di.value);
+                var d2 = parseYmd(df.value);
+                if (d1) {
+                    df.setAttribute('min', ymd(d1));
+                    df.setAttribute('max', ymd(addDays(d1, maxDiasInclusive - 1)));
+                }
+                if (d2) {
+                    di.setAttribute('max', ymd(d2));
+                    di.setAttribute('min', ymd(addDays(d2, -(maxDiasInclusive - 1))));
+                }
+            }
+            function validarSubmit(e) {
+                var d1 = parseYmd(di.value);
+                var d2 = parseYmd(df.value);
+                if (!d1 || !d2) return true;
+                if (d1 > d2) {
+                    e.preventDefault();
+                    alert('A data inicial não pode ser maior que a data final.');
+                    return false;
+                }
+                var t1 = Date.UTC(d1.getFullYear(), d1.getMonth(), d1.getDate());
+                var t2 = Date.UTC(d2.getFullYear(), d2.getMonth(), d2.getDate());
+                var diasInclusive = Math.floor((t2 - t1) / 864e5) + 1;
+                if (diasInclusive > maxDiasInclusive) {
+                    e.preventDefault();
+                    alert('O intervalo entre as datas não pode ser maior que ' + maxDiasInclusive + ' dias.');
+                    return false;
+                }
+                return true;
+            }
+            di.addEventListener('change', aplicarLimites);
+            df.addEventListener('change', aplicarLimites);
+            aplicarLimites();
+            form.addEventListener('submit', validarSubmit);
+        });
+    </script>
 }

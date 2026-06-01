@@ -13,9 +13,19 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 });
 
 builder.Services.AddRazorPages();
+builder.Services.AddMemoryCache();
 
 builder.Services.AddDbContext<OescribaDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("OESCRIBA")));
+    options.UseSqlServer(
+        builder.Configuration.GetConnectionString("OESCRIBA"),
+        sql =>
+        {
+            sql.EnableRetryOnFailure(
+                maxRetryCount: 5,
+                maxRetryDelay: TimeSpan.FromSeconds(10),
+                errorNumbersToAdd: null);
+            sql.CommandTimeout(120);
+        }));
 
 builder.Services.AddHttpClient<TinyApiClient>();
 builder.Services.AddScoped<PedidosSincronizacaoService>();

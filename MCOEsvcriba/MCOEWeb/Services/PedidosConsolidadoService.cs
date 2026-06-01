@@ -5,7 +5,18 @@ using MCOEWeb.Data.Entities;
 
 namespace MCOEWeb.Services;
 
-public record PedidosListagemFiltro(DateTime? DataInicio, DateTime? DataFim, string Uf, string Cliente);
+// Limite seguro para Contains em SQL Server (parâmetros); consultas maiores são fatiadas.
+internal static class PedidosConsultaBatch
+{
+    internal const int MaxIdsPorConsulta = 1500;
+}
+
+public record PedidosListagemFiltro(
+    DateTime? DataInicio,
+    DateTime? DataFim,
+    string Uf,
+    string Cliente,
+    string? NumeroEcommerce = null);
 
 /// <summary>
 /// Linha de <see cref="ConsolidadoVendas"/> com e-commerce, custo e MC calculados (ex-Pedidos.razor).
@@ -74,20 +85,18 @@ public class PedidosConsolidadoService
         CancellationToken cancellationToken = default)
     {
         var q = BuildConsolidadosQueryAplicado(filtro);
-        var ids = await q
-            .Select(c => c.IdConsolidacao)
-            .Distinct()
-            .OrderByDescending(id => id)
-            .ToListAsync(cancellationToken);
-
-        if (ids.Count == 0)
+        // Uma única leitura dos consolidados do filtro (evita 2 round-trips ids + Contains).
+        var consolidados = await q.TagWith("Pedidos:CarregarTodos consolidados").ToListAsync(cancellationToken);
+        if (consolidados.Count == 0)
             return new List<LinhaConsolidadoMc>();
 
-        var consolidados = await _db.ConsolidadoVendas
-            .AsNoTracking()
-            .Where(c => ids.Contains(c.IdConsolidacao))
-            .OrderByDescending(c => c.IdConsolidacao)
-            .ToListAsync(cancellationToken);
+        if (consolidados.Count > 1)
+        {
+            consolidados = consolidados
+                .GroupBy(c => c.IdConsolidacao)
+                .Select(g => g.First())
+                .ToList();
+        }
 
         return await MontarLinhasComMargemAsync(consolidados, cancellationToken);
     }
@@ -104,8 +113,25 @@ public class PedidosConsolidadoService
         return linhas.FirstOrDefault();
     }
 
+    public async Task<List<string>> ObterUfsDisponiveisAsync(CancellationToken cancellationToken = default)
+    {
+        return await _db.ConsolidadoVendas
+            .AsNoTracking()
+            .Select(c => c.UfVenda)
+            .Where(uf => uf != null && uf != "")
+            .Select(uf => uf!.Trim().ToUpper())
+            .Where(uf => uf.Length == 2)
+            .Distinct()
+            .OrderBy(uf => uf)
+            .ToListAsync(cancellationToken);
+    }
+
     private IQueryable<ConsolidadoVendas> BuildConsolidadosQueryAplicado(PedidosListagemFiltro filtro)
     {
+        var termoEcom = string.IsNullOrWhiteSpace(filtro.NumeroEcommerce)
+            ? null
+            : filtro.NumeroEcommerce.Trim();
+
         IQueryable<ConsolidadoVendas> q;
 
         if (TemFiltroDataPedido(filtro))
@@ -116,6 +142,16 @@ public class PedidosConsolidadoService
                 join nf in _db.NotasFiscais.AsNoTracking() on c.IdNota equals nf.IdNotaFiscal
                 join ped in _db.Pedidos.AsNoTracking() on nf.IdPedido!.Trim() equals ped.IdTiny
                 where ped.DataPedido >= inicioDia && ped.DataPedido < fimExclusivo
+                    && (termoEcom == null || ped.NumeroEcommerce.Contains(termoEcom))
+                select c;
+        }
+        else if (termoEcom != null)
+        {
+            q =
+                from c in _db.ConsolidadoVendas.AsNoTracking()
+                join nf in _db.NotasFiscais.AsNoTracking() on c.IdNota equals nf.IdNotaFiscal
+                join ped in _db.Pedidos.AsNoTracking() on nf.IdPedido!.Trim() equals ped.IdTiny
+                where ped.NumeroEcommerce.Contains(termoEcom)
                 select c;
         }
         else
@@ -182,12 +218,28 @@ public class PedidosConsolidadoService
         if (consolidados.Count == 0)
             return new List<LinhaConsolidadoMc>();
 
+        const int tamanhoChunk = PedidosConsultaBatch.MaxIdsPorConsulta;
+        if (consolidados.Count <= tamanhoChunk)
+            return await MontarLinhasComMargemEmLoteAsync(consolidados, cancellationToken);
+
+        var resultado = new List<LinhaConsolidadoMc>(consolidados.Count);
+        for (var i = 0; i < consolidados.Count; i += tamanhoChunk)
+        {
+            var n = Math.Min(tamanhoChunk, consolidados.Count - i);
+            var chunk = consolidados.GetRange(i, n);
+            resultado.AddRange(await MontarLinhasComMargemEmLoteAsync(chunk, cancellationToken));
+        }
+
+        return resultado;
+    }
+
+    private async Task<List<LinhaConsolidadoMc>> MontarLinhasComMargemEmLoteAsync(
+        List<ConsolidadoVendas> consolidados,
+        CancellationToken cancellationToken)
+    {
         var idNotas = consolidados.Select(c => c.IdNota).Distinct().ToList();
 
-        var notasList = await _db.NotasFiscais
-            .AsNoTracking()
-            .Where(n => idNotas.Contains(n.IdNotaFiscal))
-            .ToListAsync(cancellationToken);
+        var notasList = await CarregarNotasFiscaisPorIdsAsync(idNotas, cancellationToken);
 
         var notaPorIdNota = notasList
             .GroupBy(n => n.IdNotaFiscal)
@@ -201,43 +253,11 @@ public class PedidosConsolidadoService
 
         var pedidosList = idTinysPedido.Count == 0
             ? new List<Pedido>()
-            : await _db.Pedidos
-                .AsNoTracking()
-                .Where(p => idTinysPedido.Contains(p.IdTiny))
-                .ToListAsync(cancellationToken);
+            : await CarregarPedidosPorIdTinyAsync(idTinysPedido, cancellationToken);
 
         var pedidoPorIdTiny = pedidosList
             .GroupBy(p => p.IdTiny)
             .ToDictionary(g => g.Key, g => g.First());
-
-        var idsPedidoInterno = pedidosList.Select(p => (long)p.IdPedido).Distinct().ToList();
-
-        var itensList = idsPedidoInterno.Count == 0
-            ? new List<ItensPedido>()
-            : await _db.ItensPedidos
-                .AsNoTracking()
-                .Where(i => i.IdPedido.HasValue && idsPedidoInterno.Contains(i.IdPedido.Value))
-                .ToListAsync(cancellationToken);
-
-        var itensPorPedido = itensList
-            .GroupBy(i => i.IdPedido!.Value)
-            .ToDictionary(g => g.Key, g => g.ToList());
-
-        var chavesProdutoTiny = itensList
-            .Where(i => i.IdProduto.HasValue)
-            .Select(i => IdProdutoParaChaveTiny(i.IdProduto!.Value))
-            .Where(k => k.Length > 0)
-            .Distinct()
-            .ToList();
-
-        var produtosList = chavesProdutoTiny.Count == 0
-            ? new List<Produto>()
-            : await _db.Produtos
-                .AsNoTracking()
-                .Where(p => chavesProdutoTiny.Contains(p.IdProdutoTiny))
-                .ToListAsync(cancellationToken);
-
-        var custoPorIdProdutoTiny = produtosList.ToDictionary(p => p.IdProdutoTiny, p => p.PrecoCusto);
 
         var resultado = new List<LinhaConsolidadoMc>(consolidados.Count);
 
@@ -255,9 +275,8 @@ public class PedidosConsolidadoService
                 {
                     numeroEcommerce = string.IsNullOrWhiteSpace(ped.NumeroEcommerce) ? null : ped.NumeroEcommerce.Trim();
                     dataPedido = ped.DataPedido;
-                    var somaCusto = SomarCustoItensPedido((long)ped.IdPedido, itensPorPedido, custoPorIdProdutoTiny);
-                    precoCustoTotal = somaCusto;
-                    mc = CalcularMargemContribuicao(c, somaCusto);
+                    precoCustoTotal = c.PrecoCusto;
+                    mc = CalcularMargemContribuicao(c, c.PrecoCusto ?? 0m);
                 }
             }
 
@@ -274,32 +293,61 @@ public class PedidosConsolidadoService
         return resultado;
     }
 
-    private static string IdProdutoParaChaveTiny(long idProdutoTiny) =>
-        idProdutoTiny.ToString(CultureInfo.InvariantCulture);
-
-    private static decimal SomarCustoItensPedido(
-        long idPedidoInterno,
-        IReadOnlyDictionary<long, List<ItensPedido>> itensPorPedido,
-        IReadOnlyDictionary<string, decimal> custoPorIdProdutoTiny)
+    private async Task<List<NotaFiscal>> CarregarNotasFiscaisPorIdsAsync(
+        List<int> idNotas,
+        CancellationToken cancellationToken)
     {
-        if (!itensPorPedido.TryGetValue(idPedidoInterno, out var itens))
-            return 0m;
+        if (idNotas.Count == 0)
+            return new List<NotaFiscal>();
 
-        decimal soma = 0;
-        foreach (var it in itens)
+        if (idNotas.Count <= PedidosConsultaBatch.MaxIdsPorConsulta)
         {
-            if (!it.IdProduto.HasValue)
-                continue;
-
-            var chave = IdProdutoParaChaveTiny(it.IdProduto.Value);
-            if (!custoPorIdProdutoTiny.TryGetValue(chave, out var precoCusto))
-                continue;
-
-            var q = it.Quantidade ?? 1m;
-            soma += precoCusto * q;
+            return await _db.NotasFiscais
+                .AsNoTracking()
+                .TagWith("Pedidos:NotasFiscais")
+                .Where(n => idNotas.Contains(n.IdNotaFiscal))
+                .ToListAsync(cancellationToken);
         }
 
-        return soma;
+        var todas = new List<NotaFiscal>(idNotas.Count);
+        foreach (var chunk in idNotas.Chunk(PedidosConsultaBatch.MaxIdsPorConsulta))
+        {
+            var l = await _db.NotasFiscais
+                .AsNoTracking()
+                .TagWith("Pedidos:NotasFiscais batch")
+                .Where(n => chunk.Contains(n.IdNotaFiscal))
+                .ToListAsync(cancellationToken);
+            todas.AddRange(l);
+        }
+
+        return todas;
+    }
+
+    private async Task<List<Pedido>> CarregarPedidosPorIdTinyAsync(
+        List<string> idTinysPedido,
+        CancellationToken cancellationToken)
+    {
+        if (idTinysPedido.Count <= PedidosConsultaBatch.MaxIdsPorConsulta)
+        {
+            return await _db.Pedidos
+                .AsNoTracking()
+                .TagWith("Pedidos:Pedidos")
+                .Where(p => idTinysPedido.Contains(p.IdTiny))
+                .ToListAsync(cancellationToken);
+        }
+
+        var todas = new List<Pedido>(idTinysPedido.Count);
+        foreach (var chunk in idTinysPedido.Chunk(PedidosConsultaBatch.MaxIdsPorConsulta))
+        {
+            var l = await _db.Pedidos
+                .AsNoTracking()
+                .TagWith("Pedidos:Pedidos batch")
+                .Where(p => chunk.Contains(p.IdTiny))
+                .ToListAsync(cancellationToken);
+            todas.AddRange(l);
+        }
+
+        return todas;
     }
 
     private static decimal CalcularMargemContribuicao(ConsolidadoVendas a, decimal somaPrecoCustoProdutos)
@@ -323,6 +371,18 @@ public static class PedidosViewFormat
 
     public static string Mc(decimal? valor) =>
         valor.HasValue ? valor.Value.ToString("C2", CultureInfo.GetCultureInfo("pt-BR")) : "-";
+
+    public static decimal? McPercent(decimal? mc, decimal? valorVenda)
+    {
+        if (!mc.HasValue || !valorVenda.HasValue || valorVenda.Value == 0m)
+            return null;
+        return (mc.Value / valorVenda.Value) * 100m;
+    }
+
+    public static string Percent(decimal? valor) =>
+        valor.HasValue
+            ? valor.Value.ToString("N2", CultureInfo.GetCultureInfo("pt-BR")) + "%"
+            : "-";
 
     public static string Texto(string? valor) =>
         string.IsNullOrWhiteSpace(valor) ? "-" : valor;

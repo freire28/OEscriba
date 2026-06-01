@@ -36,10 +36,10 @@ public class SincronizacaoModel : PageModel
     }
 
     [BindProperty]
-    public DateTime? DataSincronizacao { get; set; }
+    public DateTime? DataInicioSincronizacao { get; set; }
 
     [BindProperty]
-    public string Token { get; set; } = "";
+    public DateTime? DataFimSincronizacao { get; set; }
 
     [BindProperty]
     public bool SincronizarPedidos { get; set; } = true;
@@ -56,11 +56,8 @@ public class SincronizacaoModel : PageModel
 
     public async Task OnGetAsync()
     {
-        Token = FirstNonEmpty(
-            _configuration["TinyApi:Token"],
-            Environment.GetEnvironmentVariable("TINY_API_TOKEN")) ?? "";
-
-        DataSincronizacao ??= DateTime.Today;
+        DataInicioSincronizacao ??= DateTime.Today;
+        DataFimSincronizacao ??= DateTime.Today;
         await CarregarUltimasDatasAsync();
     }
 
@@ -86,8 +83,9 @@ public class SincronizacaoModel : PageModel
         var progressoUi = new Progress<SincronizacaoProgresso>(p => { MensagemStatus = p.Mensagem; });
 
         var (pedidos, produtos, erroSinc) = await ExecutarSincronizacaoAsync(
-            Token.Trim(),
-            DataSincronizacao!.Value,
+            ObterTokenTinyConfigurado(),
+            DataInicioSincronizacao!.Value,
+            DataFimSincronizacao!.Value,
             marcouPedidos,
             marcouProdutos,
             progressoUi,
@@ -148,8 +146,9 @@ public class SincronizacaoModel : PageModel
         try
         {
             (pedidos, produtos, erroSinc) = await ExecutarSincronizacaoAsync(
-                Token.Trim(),
-                DataSincronizacao!.Value,
+                ObterTokenTinyConfigurado(),
+                DataInicioSincronizacao!.Value,
+                DataFimSincronizacao!.Value,
                 marcouPedidos,
                 marcouProdutos,
                 progressoUi,
@@ -195,18 +194,22 @@ public class SincronizacaoModel : PageModel
 
     private string? ValidarAntesDeExecutar()
     {
-        if (DataSincronizacao is null)
-            return "Informe a data a ser sincronizada.";
-        if (string.IsNullOrWhiteSpace(Token))
-            return "Informe o token da API Tiny.";
+        if (DataInicioSincronizacao is null || DataFimSincronizacao is null)
+            return "Informe a data inicial e final da sincronização.";
+        if (string.IsNullOrWhiteSpace(ObterTokenTinyConfigurado()))
+            return "Configure TinyApi:Token no appsettings.";
         if (!SincronizarPedidos && !SincronizarProdutos)
             return "Marque ao menos uma opção: Sincronizar pedidos ou Sincronizar produtos.";
         return null;
     }
 
+    private string ObterTokenTinyConfigurado() =>
+        (_configuration["TinyApi:Token"] ?? "").Trim();
+
     private async Task<(SincronizacaoPedidosResultado? Pedidos, ProdutosSincronizacaoResultado? Produtos, string? ErroSinc)> ExecutarSincronizacaoAsync(
         string token,
-        DateTime dataSinc,
+        DateTime dataInicioSinc,
+        DateTime dataFimSinc,
         bool marcouPedidos,
         bool marcouProdutos,
         IProgress<SincronizacaoProgresso> progressoUi,
@@ -214,21 +217,31 @@ public class SincronizacaoModel : PageModel
     {
         try
         {
+            var (inicio, fim) = NormalizarIntervalo(dataInicioSinc, dataFimSinc);
             var pedidosEProdutos = marcouPedidos && marcouProdutos;
+            var dias = (fim - inicio).Days + 1;
 
-            IProgress<SincronizacaoProgresso> progressoPedidosEtapa = pedidosEProdutos
-                ? new Progress<SincronizacaoProgresso>(p =>
-                    progressoUi.Report(new SincronizacaoProgresso((int)(p.Percentual * 0.5m), p.Mensagem, p.ReiniciarBarra)))
-                : progressoUi;
-
-            SincronizacaoPedidosResultado? ultimoPedidos = null;
+            SincronizacaoPedidosResultado? acumuladoPedidos = null;
             if (marcouPedidos)
             {
-                ultimoPedidos = await _sincPedidos.SincronizarPorDataAsync(
-                    token,
-                    dataSinc,
-                    progressoPedidosEtapa,
-                    cancellationToken);
+                for (var i = 0; i < dias; i++)
+                {
+                    var dia = inicio.AddDays(i);
+                    var progressoPedidosEtapa = CriarProgressoPedidosFaixa(
+                        progressoUi,
+                        pedidosEProdutos,
+                        i,
+                        dias,
+                        dia);
+
+                    var resultadoDia = await _sincPedidos.SincronizarPorDataAsync(
+                        token,
+                        dia,
+                        progressoPedidosEtapa,
+                        cancellationToken);
+
+                    acumuladoPedidos = SomarResultadosPedidos(acumuladoPedidos, resultadoDia);
+                }
             }
 
             ProdutosSincronizacaoResultado? resultadoProdutos = null;
@@ -243,13 +256,78 @@ public class SincronizacaoModel : PageModel
             }
 
             progressoUi.Report(new SincronizacaoProgresso(100, "Concluído."));
-            return (ultimoPedidos, resultadoProdutos, null);
+            return (acumuladoPedidos, resultadoProdutos, null);
         }
         catch (Exception ex)
         {
             progressoUi.Report(new SincronizacaoProgresso(100, "Erro."));
             return (null, null, ex.Message);
         }
+    }
+
+    private static (DateTime Inicio, DateTime Fim) NormalizarIntervalo(DateTime inicio, DateTime fim)
+    {
+        var di = inicio.Date;
+        var df = fim.Date;
+        return di <= df ? (di, df) : (df, di);
+    }
+
+    private static IProgress<SincronizacaoProgresso> CriarProgressoPedidosFaixa(
+        IProgress<SincronizacaoProgresso> progressoUi,
+        bool pedidosEProdutos,
+        int indiceDia,
+        int totalDias,
+        DateTime dia)
+    {
+        if (!pedidosEProdutos)
+        {
+            var basePct = indiceDia * 100m / totalDias;
+            var span = 100m / totalDias;
+            return new Progress<SincronizacaoProgresso>(p =>
+            {
+                var pct = basePct + (p.Percentual * span / 100m);
+                progressoUi.Report(new SincronizacaoProgresso(
+                    (int)Math.Clamp(pct, 0m, 100m),
+                    $"[{dia:dd/MM/yyyy}] {p.Mensagem}",
+                    p.ReiniciarBarra));
+            });
+        }
+
+        var basePctProdutos = indiceDia * 50m / totalDias;
+        var spanProdutos = 50m / totalDias;
+        return new Progress<SincronizacaoProgresso>(p =>
+        {
+            var pct = basePctProdutos + (p.Percentual * spanProdutos / 100m);
+            progressoUi.Report(new SincronizacaoProgresso(
+                (int)Math.Clamp(pct, 0m, 50m),
+                $"[{dia:dd/MM/yyyy}] {p.Mensagem}",
+                p.ReiniciarBarra));
+        });
+    }
+
+    private static SincronizacaoPedidosResultado SomarResultadosPedidos(
+        SincronizacaoPedidosResultado? acumulado,
+        SincronizacaoPedidosResultado atual)
+    {
+        if (acumulado is null)
+            return atual;
+
+        return new SincronizacaoPedidosResultado(
+            Inseridos: acumulado.Inseridos + atual.Inseridos,
+            JaExistiamNoBanco: acumulado.JaExistiamNoBanco + atual.JaExistiamNoBanco,
+            IgnoradosSemId: acumulado.IgnoradosSemId + atual.IgnoradosSemId,
+            TotalRecebidos: acumulado.TotalRecebidos + atual.TotalRecebidos,
+            NotasFiscaisInseridas: acumulado.NotasFiscaisInseridas + atual.NotasFiscaisInseridas,
+            NotasFiscaisIgnoradasSemNumeroEcommerce: acumulado.NotasFiscaisIgnoradasSemNumeroEcommerce + atual.NotasFiscaisIgnoradasSemNumeroEcommerce,
+            NotasFiscaisSemNotaNaAPI: acumulado.NotasFiscaisSemNotaNaAPI + atual.NotasFiscaisSemNotaNaAPI,
+            NotasFiscaisIgnoradasDuplicadaOuErro: acumulado.NotasFiscaisIgnoradasDuplicadaOuErro + atual.NotasFiscaisIgnoradasDuplicadaOuErro,
+            ItensPedidoInseridos: acumulado.ItensPedidoInseridos + atual.ItensPedidoInseridos,
+            DetalhesPedidoSemRespostaOk: acumulado.DetalhesPedidoSemRespostaOk + atual.DetalhesPedidoSemRespostaOk,
+            ConsolidadoVendasInseridas: acumulado.ConsolidadoVendasInseridas + atual.ConsolidadoVendasInseridas,
+            ConsolidadoVendasNaoProcessadas: acumulado.ConsolidadoVendasNaoProcessadas + atual.ConsolidadoVendasNaoProcessadas,
+            MercadoLivreConsolidadosAtualizados: acumulado.MercadoLivreConsolidadosAtualizados + atual.MercadoLivreConsolidadosAtualizados,
+            MercadoLivrePulados: acumulado.MercadoLivrePulados + atual.MercadoLivrePulados,
+            MercadoLivreErros: acumulado.MercadoLivreErros + atual.MercadoLivreErros);
     }
 
     private async Task RegistrarSincronizacaoEhRecarregarDatasAsync(
@@ -289,16 +367,6 @@ public class SincronizacaoModel : PageModel
             .OrderByDescending(s => s.DataSincronizacao)
             .Select(s => (DateTime?)s.DataSincronizacao)
             .FirstOrDefaultAsync();
-    }
-
-    private static string? FirstNonEmpty(params string?[] values)
-    {
-        foreach (var v in values)
-        {
-            if (!string.IsNullOrWhiteSpace(v))
-                return v.Trim();
-        }
-        return null;
     }
 
     public static string FormatarDataUltimaSinc(DateTime? data) =>

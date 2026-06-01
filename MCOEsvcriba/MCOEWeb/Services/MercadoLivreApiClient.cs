@@ -296,7 +296,8 @@ public class MercadoLivreApiClient
 
             if (part is not null)
             {
-                sum += part.Value;
+                var quantity = JsonTryDecimalNames(item, "quantity") ?? 1m;
+                sum += part.Value * quantity;
                 any = true;
             }
         }
@@ -421,9 +422,13 @@ public class MercadoLivreApiClient
         foreach (var name in propertyNames)
         {
             var v = JsonGetDecimal(el, name);
+
+
             if (v.HasValue)
                 return v;
         }
+
+
 
         foreach (var prop in el.EnumerateObject())
         {

@@ -6,26 +6,18 @@
 
 <h1 class="mcoe-page-title">Sincronização de pedidos</h1>
 
-<p class="text-muted small sync-leiaute-doc d-none d-md-block">
-    Busca pedidos na API Tiny para o <strong>dia</strong> selecionado (mesma data em <code>dataInicial</code> e <code>dataFinal</code>)
-    e insere em <code>dbo.PEDIDOS</code> apenas quando o <code>id</code> do JSON <strong>ainda não existir</strong> em <code>ID_TINY</code>.
-    Campos: <code>ID_TINY</code> ← id, <code>numero_ecommerce</code>, <code>DATA_PEDIDO</code> ← data do pedido,
-    <code>DATA_SINCRONIZACAO</code> ← data/hora atual.
-    (2) Para cada pedido <strong>novo</strong>, <code>pedido.obter.php</code> grava <code>id_nota_fiscal</code> e <code>dbo.ItensPedido</code>.
-    (3–4) <code>SELECT</code> em <code>PEDIDOS</code> com <code>DATA_PEDIDO</code> no dia filtrado e <code>id_nota_fiscal</code> preenchido (inclui pedidos recém-inseridos nesta execução);
-    para cada um, <code>nota.fiscal.obter.xml.php</code> → <code>dbo.NOTAS_FISCAIS</code> (sem busca por e-commerce).
-</p>
-<p class="text-muted small d-md-none">Sincroniza pedidos do dia na Tiny (PEDIDOS, itens, NF-e, consolidado e Mercado Livre). Opcional: produtos.</p>
+
+<p class="text-muted small d-md-none">Sincroniza pedidos por período na Tiny (PEDIDOS, itens, NF-e, consolidado e Mercado Livre). Opcional: produtos.</p>
 
 <form method="post" asp-page="/Sincronizacao" class="mb-3" id="form-sincronizar">
     <div class="row g-3 mb-3">
-        <div class="col-12 col-md-4">
-            <label asp-for="DataSincronizacao" class="form-label">Data a sincronizar</label>
-            <input asp-for="DataSincronizacao" type="date" class="form-control" />
+        <div class="col-12 col-md-6">
+            <label asp-for="DataInicioSincronizacao" class="form-label">Data inicial</label>
+            <input asp-for="DataInicioSincronizacao" type="date" class="form-control" />
         </div>
-        <div class="col-12 col-md-8">
-            <label asp-for="Token" class="form-label">Token da API Tiny</label>
-            <input asp-for="Token" class="form-control" autocomplete="off" placeholder="TinyApi:Token ou TINY_API_TOKEN" />
+        <div class="col-12 col-md-6">
+            <label asp-for="DataFimSincronizacao" class="form-label">Data final</label>
+            <input asp-for="DataFimSincronizacao" type="date" class="form-control" />
         </div>
     </div>
 

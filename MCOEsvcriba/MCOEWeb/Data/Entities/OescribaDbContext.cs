@@ -175,6 +175,10 @@ public class OescribaDbContext : DbContext
             entity.Property(e => e.Difal)
                 .HasColumnName("DIFAL")
                 .HasPrecision(18, 2);
+
+            entity.Property(e => e.PrecoCusto)
+                .HasColumnName("PRECO_CUSTO")
+                .HasPrecision(18, 2);
         });
 
         modelBuilder.Entity<Produto>(entity =>

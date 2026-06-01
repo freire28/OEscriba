@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Xml.Linq;
 using Microsoft.EntityFrameworkCore;
@@ -96,6 +97,7 @@ public class PedidosSincronizacaoService
             progresso?.Report(new SincronizacaoProgresso(0, "Nenhum pedido para a data — consolidando NF-e pendentes…", ReiniciarBarra: true));
             var (c0, e0, idNotas0) = await ConsolidarNotasFiscaisPendentesAsync(
                 progresso, cancellationToken, suprimirReinicioBarraNoPrimeiroItem: true);
+            await AtualizarPrecoCustoConsolidadoAsync(idNotas0, cancellationToken);
             var ml0 = await EnriquecerConsolidadoComMercadoLivreAsync(idNotas0, progresso, cancellationToken);
             progresso?.Report(new SincronizacaoProgresso(100,
                 $"Nenhum pedido encontrado para esta data. Consolidação: {c0} linha(s) em CONSOLIDADO_VENDAS, {e0} nota(s) com XML inválido. " +
@@ -239,6 +241,7 @@ public class PedidosSincronizacaoService
 
         var (consolidadasInseridas, consolidadasErroXml, idNotasConsolidadas) =
             await ConsolidarNotasFiscaisPendentesAsync(progresso, cancellationToken);
+        await AtualizarPrecoCustoConsolidadoAsync(idNotasConsolidadas, cancellationToken);
 
         var ml = await EnriquecerConsolidadoComMercadoLivreAsync(idNotasConsolidadas, progresso, cancellationToken);
 
@@ -271,35 +274,159 @@ public class PedidosSincronizacaoService
         if (pendentes.Count == 0)
             return (0, 0, new List<int>());
 
-        var inseridas = 0;
-        var erroXml = 0;
-        var idNotasInseridas = new List<int>();
         var total = pendentes.Count;
+        progresso?.Report(new SincronizacaoProgresso(0,
+            $"Consolidando vendas — analisando XML de {total} nota(s) em paralelo…",
+            ReiniciarBarra: !suprimirReinicioBarraNoPrimeiroItem));
 
-        for (var i = 0; i < total; i++)
+        var snapshots = new List<(int Id, string Xml)>(total);
+        foreach (var nf in pendentes)
+            snapshots.Add((nf.IdNotaFiscal, nf.XmlNota));
+
+        var sucesso = new ConcurrentBag<(int IdNotaFiscal, ConsolidadoVendas Linha)>();
+        var erroXml = 0;
+
+        var po = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = Math.Max(1, Math.Min(Environment.ProcessorCount, 8)),
+            CancellationToken = cancellationToken
+        };
+
+        await Task.Run(() =>
+        {
+            Parallel.ForEach(snapshots, po, snap =>
+            {
+                if (!TryExtrairConsolidadoVendas(snap.Xml, snap.Id, out var linha))
+                {
+                    Interlocked.Increment(ref erroXml);
+                    return;
+                }
+
+                sucesso.Add((snap.Id, linha));
+            });
+        }, cancellationToken);
+
+        var listaOk = sucesso.ToList();
+        var notaPorId = pendentes.ToDictionary(n => n.IdNotaFiscal);
+        var idNotasInseridas = new List<int>(listaOk.Count);
+        const int batchSize = 75;
+
+        if (listaOk.Count == 0)
+            return (0, erroXml, idNotasInseridas);
+
+        var totalBatches = (listaOk.Count + batchSize - 1) / batchSize;
+        for (var i = 0; i < listaOk.Count; i += batchSize)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var nf = pendentes[i];
-            var pctCons = total <= 0 ? 100 : (int)((i + 1) * 100.0 / total);
-            progresso?.Report(new SincronizacaoProgresso(Math.Min(100, pctCons),
-                $"Consolidando vendas — {i + 1} de {total} (ID_NOTAFISCAL {nf.IdNotaFiscal})…",
-                ReiniciarBarra: i == 0 && !suprimirReinicioBarraNoPrimeiroItem));
-
-            if (!TryExtrairConsolidadoVendas(nf.XmlNota, nf.IdNotaFiscal, out var linha))
+            var chunk = listaOk.Skip(i).Take(batchSize).ToList();
+            foreach (var (idNota, linha) in chunk)
             {
-                erroXml++;
+                if (!notaPorId.TryGetValue(idNota, out var nf))
+                    continue;
+
+                _db.ConsolidadoVendas.Add(linha);
+                nf.Consolidada = true;
+            }
+
+            await _db.SaveChangesAsync(cancellationToken);
+
+            foreach (var (idNota, _) in chunk)
+            {
+                if (notaPorId.ContainsKey(idNota))
+                    idNotasInseridas.Add(idNota);
+            }
+
+            var batchIndex = i / batchSize + 1;
+            var pctGrava = (int)Math.Min(100, batchIndex * 100.0 / totalBatches);
+            progresso?.Report(new SincronizacaoProgresso(pctGrava,
+                $"Consolidando vendas — gravando lote {batchIndex}/{totalBatches} ({Math.Min(i + chunk.Count, listaOk.Count)}/{listaOk.Count})…"));
+        }
+
+        return (idNotasInseridas.Count, erroXml, idNotasInseridas);
+    }
+
+    private async Task AtualizarPrecoCustoConsolidadoAsync(
+        IReadOnlyList<int> idNotasFiscaisConsolidadas,
+        CancellationToken cancellationToken)
+    {
+        if (idNotasFiscaisConsolidadas.Count == 0)
+            return;
+
+        var consolidados = await _db.ConsolidadoVendas
+            .Where(c => idNotasFiscaisConsolidadas.Contains(c.IdNota))
+            .ToListAsync(cancellationToken);
+        if (consolidados.Count == 0)
+            return;
+
+        var notas = await _db.NotasFiscais.AsNoTracking()
+            .Where(n => idNotasFiscaisConsolidadas.Contains(n.IdNotaFiscal))
+            .ToListAsync(cancellationToken);
+        var idTinyPedidoPorNota = notas
+            .GroupBy(n => n.IdNotaFiscal)
+            .ToDictionary(g => g.Key, g => (g.First().IdPedido ?? "").Trim());
+
+        var idsTinyPedido = idTinyPedidoPorNota.Values
+            .Where(v => v.Length > 0)
+            .Distinct()
+            .ToList();
+        var pedidos = idsTinyPedido.Count == 0
+            ? new List<Pedido>()
+            : await _db.Pedidos.AsNoTracking()
+                .Where(p => idsTinyPedido.Contains(p.IdTiny))
+                .ToListAsync(cancellationToken);
+        var idPedidoInternoPorTiny = pedidos
+            .GroupBy(p => p.IdTiny)
+            .ToDictionary(g => g.Key, g => (long)g.First().IdPedido);
+
+        var idsPedidoInterno = idPedidoInternoPorTiny.Values.Distinct().ToList();
+        var itens = idsPedidoInterno.Count == 0
+            ? new List<ItensPedido>()
+            : await _db.ItensPedidos.AsNoTracking()
+                .Where(i => i.IdPedido.HasValue && idsPedidoInterno.Contains(i.IdPedido.Value))
+                .ToListAsync(cancellationToken);
+
+        var custoProdutoPorIdTiny = await _db.Produtos.AsNoTracking()
+            .ToDictionaryAsync(p => p.IdProdutoTiny, p => p.PrecoCusto, cancellationToken);
+
+        var custoPorPedidoInterno = itens
+            .GroupBy(i => i.IdPedido!.Value)
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    decimal soma = 0m;
+                    foreach (var item in g)
+                    {
+                        if (!item.IdProduto.HasValue)
+                            continue;
+                        var chaveProdutoTiny = item.IdProduto.Value.ToString(CultureInfo.InvariantCulture);
+                        if (!custoProdutoPorIdTiny.TryGetValue(chaveProdutoTiny, out var precoCusto))
+                            continue;
+                        soma += precoCusto * (item.Quantidade ?? 1m);
+                    }
+
+                    return soma;
+                });
+
+        foreach (var consolidado in consolidados)
+        {
+            if (!idTinyPedidoPorNota.TryGetValue(consolidado.IdNota, out var idTinyPedido) || idTinyPedido.Length == 0)
+            {
+                consolidado.PrecoCusto = null;
                 continue;
             }
 
-            _db.ConsolidadoVendas.Add(linha);
-            nf.Consolidada = true;
-            await _db.SaveChangesAsync(cancellationToken);
-            inseridas++;
-            idNotasInseridas.Add(nf.IdNotaFiscal);
+            if (!idPedidoInternoPorTiny.TryGetValue(idTinyPedido, out var idPedidoInterno))
+            {
+                consolidado.PrecoCusto = null;
+                continue;
+            }
+
+            consolidado.PrecoCusto = custoPorPedidoInterno.TryGetValue(idPedidoInterno, out var soma) ? soma : 0m;
         }
 
-        return (inseridas, erroXml, idNotasInseridas);
+        await _db.SaveChangesAsync(cancellationToken);
     }
 
     /// <summary>

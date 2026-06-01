@@ -27,4 +27,6 @@ public class ConsolidadoVendas
     public decimal? Cofins { get; set; }
 
     public decimal? Difal { get; set; }
+
+    public decimal? PrecoCusto { get; set; }
 }
