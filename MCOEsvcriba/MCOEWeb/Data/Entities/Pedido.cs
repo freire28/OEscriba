@@ -19,4 +19,7 @@ public class Pedido
 
     /// <summary>Id da nota fiscal na Olist/Tiny (<c>pedido.obter</c> → <c>id_nota_fiscal</c>). Texto no banco (varchar/nvarchar).</summary>
     public string? IdNotaFiscal { get; set; }
+
+    /// <summary>Situação do pedido na Tiny (<c>situacao</c> em <c>pedidos.pesquisa</c> / <c>pedido.obter</c>).</summary>
+    public string? Situacao { get; set; }
 }

@@ -9,11 +9,11 @@ namespace MCOEWeb.Services;
 
 /// <summary>
 /// (1) Pesquisa pedidos na Tiny pela data e grava novos em <c>PEDIDOS</c>.
-/// (2) Para cada pedido novo, <c>pedido.obter</c> → <c>ItensPedido</c> + <c>id_nota_fiscal</c>.
+/// (2) Para cada pedido novo, <c>pedido.obter</c> → <c>ItensPedido</c> + <c>id_nota_fiscal</c>; para pedido já existente sem <c>id_nota_fiscal</c>, só preenche esse campo via <c>pedido.obter</c>.
 /// (3) <c>SELECT</c> em <c>PEDIDOS</c> pela data do filtro (e pedidos inseridos nesta execução) com <c>id_nota_fiscal</c> preenchido.
 /// (4) Para cada um, <c>nota.fiscal.obter.xml.php</c> e grava em <c>NOTAS_FISCAIS</c>.
 /// (5) <c>NOTAS_FISCAIS</c> com <c>CONSOLIDADA</c> = 0: lê o XML, grava em <c>CONSOLIDADO_VENDAS</c> e marca <c>CONSOLIDADA</c> = 1.
-/// (6) Para cada linha recém-consolidada, Mercado Livre com <see cref="Pedido.NumeroEcommerce"/>: <c>GET /orders</c>, se não achar <c>GET /packs</c> com o mesmo valor, depois <c>GET /orders</c> com <c>orders[].id</c>.
+/// (6) Para cada linha recém-consolidada, Mercado Livre com <see cref="Pedido.NumeroEcommerce"/>: <c>GET /orders</c>; se pack, <c>GET /packs</c> → todas as <c>orders[]</c> → custos agregados.
 /// e atualiza <see cref="ConsolidadoVendas.TaxaMarketplace"/> e <see cref="ConsolidadoVendas.ValorFrete"/> (token renovado automaticamente quando expira).
 /// </summary>
 public class PedidosSincronizacaoService
@@ -110,7 +110,9 @@ public class PedidosSincronizacaoService
         var inseridos = 0;
         var jaExistiam = 0;
         var ignoradosSemId = 0;
+        var idNotaFiscalAtualizadosEmExistentes = 0;
         var pedidosInseridosEsteLote = new List<(int IdPedidoDb, string IdPedidoTiny, string NumeroEcommerce)>();
+        var pedidosExistentesSemIdNotaFiscal = new List<(int IdPedidoDb, string IdPedidoTiny)>();
         var primeiraGravacao = true;
 
         for (var i = 0; i < total; i++)
@@ -129,13 +131,26 @@ public class PedidosSincronizacaoService
             if (idTiny.Length > 20)
                 idTiny = idTiny[..20];
 
-            var jaExiste = await _db.Pedidos.AsNoTracking().AnyAsync(x => x.IdTiny == idTiny, cancellationToken);
-            if (jaExiste)
+            var pedidoExistente = await _db.Pedidos.AsNoTracking()
+                .Where(x => x.IdTiny == idTiny)
+                .Select(x => new { x.IdPedido, x.IdNotaFiscal })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (pedidoExistente is not null)
             {
                 jaExistiam++;
+                await AtualizarSituacaoPedidoAsync(
+                    pedidoExistente.IdPedido,
+                    idTiny,
+                    p.Situacao,
+                    cancellationToken);
+                if (!IsIdNotaFiscalPositivo(pedidoExistente.IdNotaFiscal))
+                    pedidosExistentesSemIdNotaFiscal.Add((pedidoExistente.IdPedido, idTiny));
+
                 var pctGrava = total <= 0 ? 100 : (int)((i + 1) * 100.0 / total);
-                progresso?.Report(new SincronizacaoProgresso(Math.Min(100, pctGrava),
-                    $"Pedidos — {i + 1} de {total} (id {idTiny} já existe em ID_TINY, ignorado)…",
+                var msgExistente = IsIdNotaFiscalPositivo(pedidoExistente.IdNotaFiscal)
+                    ? $"Pedidos — {i + 1} de {total} (id {idTiny} já existe em ID_TINY)…"
+                    : $"Pedidos — {i + 1} de {total} (id {idTiny} já existe; id_nota_fiscal pendente)…";
+                progresso?.Report(new SincronizacaoProgresso(Math.Min(100, pctGrava), msgExistente,
                     ReiniciarBarra: primeiraGravacao));
                 primeiraGravacao = false;
                 continue;
@@ -156,7 +171,8 @@ public class PedidosSincronizacaoService
                 IdTiny = idTiny,
                 NumeroEcommerce = numeroEcommerce,
                 DataPedido = dataPedido,
-                DataSincronizacao = agora
+                DataSincronizacao = agora,
+                Situacao = NormalizarSituacao(p.Situacao)
             };
             _db.Pedidos.Add(pedidoNovo);
 
@@ -195,6 +211,28 @@ public class PedidosSincronizacaoService
                 itensPedidoInseridos += nItens;
                 if (!okDet)
                     detalhesPedidoSemOk++;
+            }
+        }
+
+        if (pedidosExistentesSemIdNotaFiscal.Count > 0)
+        {
+            var totalNfExistentes = pedidosExistentesSemIdNotaFiscal.Count;
+            for (var e = 0; e < totalNfExistentes; e++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var (idPedidoDb, idPedidoTiny) = pedidosExistentesSemIdNotaFiscal[e];
+                var pctNf = totalNfExistentes <= 0 ? 100 : (int)((e + 1) * 100.0 / totalNfExistentes);
+                progresso?.Report(new SincronizacaoProgresso(Math.Min(100, pctNf),
+                    $"id_nota_fiscal (pedido existente) — {e + 1} de {totalNfExistentes} (ID_TINY {idPedidoTiny})…",
+                    ReiniciarBarra: e == 0));
+
+                if (await AtualizarIdNotaFiscalDoDetalheSeAusenteAsync(
+                        token.Trim(),
+                        idPedidoDb,
+                        idPedidoTiny,
+                        cancellationToken))
+                    idNotaFiscalAtualizadosEmExistentes++;
             }
         }
 
@@ -247,6 +285,7 @@ public class PedidosSincronizacaoService
 
         progresso?.Report(new SincronizacaoProgresso(100,
             $"Concluído: {inseridos} pedido(s) inserido(s), {jaExistiam} já existente(s), {ignoradosSemId} sem id; " +
+            $"id_nota_fiscal em existentes: {idNotaFiscalAtualizadosEmExistentes} atualizado(s); " +
             $"itens: {itensPedidoInseridos} linha(s), detalhe sem OK: {detalhesPedidoSemOk}; " +
             $"NF-e: {nfInseridas} gravada(s), {nfSemNotaNaApi} falha ao obter XML, {nfIgnoradas} ignorada(s) (duplicada/XML inválido); " +
             $"consolidação: {consolidadasInseridas} em CONSOLIDADO_VENDAS, {consolidadasErroXml} nota(s) não processadas (XML); " +
@@ -499,12 +538,12 @@ public class PedidosSincronizacaoService
                 // ML: taxa = order_cost - list_cost - sale_fee (valores do shipment / pedido conforme API).
                 if (orderCost.HasValue && listCost.HasValue && saleFee.HasValue)
                 {
-                    consolidado.TaxaMarketplace = orderCost - (orderCost - listCost.Value + shippingCost - saleFee.Value) ;
+                    consolidado.TaxaMarketplace = orderCost - (orderCost - listCost.Value + (shippingCost ?? 0m) - saleFee.Value);
                     alterou = true;
                 }
-                if (shippingCost.HasValue)
+                if (listCost.HasValue && shippingCost.HasValue)
                 {
-                    consolidado.ValorFrete = listCost.Value - shippingCost;
+                    consolidado.ValorFrete = listCost.Value - shippingCost.Value;
                     alterou = true;
                 }
 
@@ -635,6 +674,65 @@ public class PedidosSincronizacaoService
     }
 
     /// <summary>
+    /// <c>pedido.obter.php</c> para pedido já cadastrado: preenche <see cref="Pedido.IdNotaFiscal"/> se ainda estiver vazio.
+    /// Não altera <c>ItensPedido</c>.
+    /// </summary>
+    /// <returns><c>true</c> se o campo foi gravado nesta chamada.</returns>
+    private async Task<bool> AtualizarIdNotaFiscalDoDetalheSeAusenteAsync(
+        string token,
+        int idPedidoDb,
+        string idPedidoTiny,
+        CancellationToken cancellationToken)
+    {
+        var pedido = await _db.Pedidos
+            .FirstOrDefaultAsync(x => x.IdPedido == idPedidoDb && x.IdTiny == idPedidoTiny, cancellationToken);
+        if (pedido is null || IsIdNotaFiscalPositivo(pedido.IdNotaFiscal))
+            return false;
+
+        TinyPedidoObterRoot root;
+        try
+        {
+            root = await _tiny.ObterPedidoDetalheAsync(token, idPedidoTiny, cancellationToken);
+        }
+        catch
+        {
+            return false;
+        }
+
+        var ret = root.Retorno;
+        if (ret is null || !string.Equals(ret.Status, "OK", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (ret.Pedido is null)
+            return false;
+
+        var idNotaFiscalAtualizado = TryAplicarIdNotaFiscalDoDetalhe(pedido, ret.Pedido.IdNotaFiscal);
+        var situacaoAtualizada = AplicarSituacaoDoDetalhe(pedido, ret.Pedido.Situacao);
+        if (!idNotaFiscalAtualizado && !situacaoAtualizada)
+            return false;
+
+        await _db.SaveChangesAsync(cancellationToken);
+        return idNotaFiscalAtualizado;
+    }
+
+    private async Task AtualizarSituacaoPedidoAsync(
+        int idPedidoDb,
+        string idPedidoTiny,
+        string? situacaoJson,
+        CancellationToken cancellationToken)
+    {
+        var pedido = await _db.Pedidos
+            .FirstOrDefaultAsync(x => x.IdPedido == idPedidoDb && x.IdTiny == idPedidoTiny, cancellationToken);
+        if (pedido is null)
+            return;
+
+        if (!AplicarSituacaoDoDetalhe(pedido, situacaoJson))
+            return;
+
+        await _db.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// <c>pedido.obter.php</c>: atualiza <see cref="Pedido.IdNotaFiscal"/> e substitui itens em <c>ItensPedido</c> para o <c>ID_PEDIDO</c> interno.
     /// </summary>
     /// <returns>Tupla: resposta OK da API; quantidade de linhas inseridas em <c>ItensPedido</c>.</returns>
@@ -667,11 +765,8 @@ public class PedidosSincronizacaoService
         if (pedido is null)
             return (false, 0);
 
-        var idNfTxt = (det.IdNotaFiscal ?? "").Trim();
-        if (idNfTxt.Length > 0
-            && long.TryParse(idNfTxt, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idNfNum)
-            && idNfNum > 0)
-            pedido.IdNotaFiscal = idNfTxt.Length > 30 ? idNfTxt[..30] : idNfTxt;
+        TryAplicarIdNotaFiscalDoDetalhe(pedido, det.IdNotaFiscal);
+        AplicarSituacaoDoDetalhe(pedido, det.Situacao);
 
         var existentes = await _db.ItensPedidos
             .Where(x => x.IdPedido == idPedidoDb)
@@ -702,6 +797,37 @@ public class PedidosSincronizacaoService
 
         await _db.SaveChangesAsync(cancellationToken);
         return (true, inseridos);
+    }
+
+    private static string? NormalizarSituacao(string? situacao)
+    {
+        var t = (situacao ?? "").Trim();
+        if (t.Length == 0)
+            return null;
+        return t.Length <= 50 ? t : t[..50];
+    }
+
+    /// <returns><c>true</c> se o valor em <see cref="Pedido.Situacao"/> foi alterado.</returns>
+    private static bool AplicarSituacaoDoDetalhe(Pedido pedido, string? situacaoTiny)
+    {
+        var normalizada = NormalizarSituacao(situacaoTiny);
+        if (string.Equals(pedido.Situacao, normalizada, StringComparison.Ordinal))
+            return false;
+
+        pedido.Situacao = normalizada;
+        return true;
+    }
+
+    private static bool TryAplicarIdNotaFiscalDoDetalhe(Pedido pedido, string? idNotaFiscalDetalhe)
+    {
+        var idNfTxt = (idNotaFiscalDetalhe ?? "").Trim();
+        if (idNfTxt.Length == 0
+            || !long.TryParse(idNfTxt, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idNfNum)
+            || idNfNum <= 0)
+            return false;
+
+        pedido.IdNotaFiscal = idNfTxt.Length > 30 ? idNfTxt[..30] : idNfTxt;
+        return true;
     }
 
     private static bool IsIdNotaFiscalPositivo(string? idNotaFiscal)

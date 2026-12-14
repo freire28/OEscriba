@@ -166,39 +166,46 @@ public class MercadoLivreApiClient
     }
 
     /// <summary>
-    /// Extrai o primeiro <c>orders[].id</c> do JSON de <c>GET /packs/{id}</c>.
+    /// Extrai todos os <c>orders[].id</c> do JSON de <c>GET /packs/{id}</c>.
     /// </summary>
-    private static string? ExtrairPrimeiroOrderIdDoPackJson(string? packJson)
+    private static List<string> ExtrairOrderIdsDoPackJson(string? packJson)
     {
+        var ids = new List<string>();
         if (string.IsNullOrWhiteSpace(packJson))
-            return null;
+            return ids;
         try
         {
             using var doc = JsonDocument.Parse(packJson);
             if (!doc.RootElement.TryGetProperty("orders", out var orders) || orders.ValueKind != JsonValueKind.Array)
-                return null;
+                return ids;
             foreach (var o in orders.EnumerateArray())
             {
                 if (!o.TryGetProperty("id", out var idEl))
                     continue;
+                string? idStr = null;
                 if (idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out var n))
-                    return n.ToString(CultureInfo.InvariantCulture);
-                var s = idEl.GetString()?.Trim();
-                if (!string.IsNullOrEmpty(s) && s.All(char.IsAsciiDigit))
-                    return s;
+                    idStr = n.ToString(CultureInfo.InvariantCulture);
+                else
+                {
+                    var s = idEl.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(s) && s.All(char.IsAsciiDigit))
+                        idStr = s;
+                }
+                if (idStr is not null && !ids.Contains(idStr, StringComparer.Ordinal))
+                    ids.Add(idStr);
             }
         }
         catch
         {
-            return null;
+            // ignore parse errors
         }
-        return null;
+        return ids;
     }
 
     /// <summary>
-    /// Obtém valores para <c>TAXA_MARKETPLACE = order_cost - list_cost - sale_fee</c> (shipment + pedido ML).
-    /// Fluxo: (1) <c>GET /orders/{numero_ecommerce}</c>; (2) se não achar, <c>GET /packs/{numero_ecommerce}</c>;
-    /// (3) lê <c>orders[].id</c>; (4) <c>GET /orders/{id}</c>; (5) <c>GET /shipments/{id}</c> e opcionalmente <c>/costs</c>.
+    /// Obtém valores para taxa/frete ML a partir de <paramref name="numeroEcommerceMercadoLivre"/>.
+    /// Fluxo: (1) <c>GET /orders/{id}</c>; (2) se 404, <c>GET /packs/{id}</c> → cada <c>orders[].id</c> → <c>GET /orders/{id}</c>;
+    /// soma <c>sale_fee</c> dos itens de cada pedido e agrega custos de envio (shipments únicos).
     /// </summary>
     public async Task<(decimal? SaleFee, decimal? OrderCost, decimal? ListCost, decimal? ShippingCost)> ObterCustosDoPedidoAsync(
         string numeroEcommerceMercadoLivre,
@@ -209,19 +216,82 @@ public class MercadoLivreApiClient
             return (null, null, null, null);
 
         var json = await TryObterPedidoPorIdAsync(id, cancellationToken);
+        if (!string.IsNullOrWhiteSpace(json))
+            return await CalcularCustosDeJsonPedidoAsync(json, cancellationToken);
 
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            var packJson = await TryObterPackPorIdAsync(id, cancellationToken);
-            var orderFromPack = ExtrairPrimeiroOrderIdDoPackJson(packJson);
-            if (!string.IsNullOrEmpty(orderFromPack))
-                json = await TryObterPedidoPorIdAsync(orderFromPack, cancellationToken);
-        }
-
-        if (string.IsNullOrWhiteSpace(json))
+        var packJson = await TryObterPackPorIdAsync(id, cancellationToken);
+        var orderIds = ExtrairOrderIdsDoPackJson(packJson);
+        if (orderIds.Count == 0)
             return (null, null, null, null);
 
-        return await CalcularCustosDeJsonPedidoAsync(json, cancellationToken);
+        return await CalcularCustosAgregadosDeVariosPedidosAsync(orderIds, cancellationToken);
+    }
+
+    /// <summary>
+    /// Soma <c>sale_fee</c> (itens) de cada pedido e custos de shipment (ids únicos entre os pedidos do pack).
+    /// </summary>
+    private async Task<(decimal? SaleFee, decimal? OrderCost, decimal? ListCost, decimal? ShippingCost)> CalcularCustosAgregadosDeVariosPedidosAsync(
+        IReadOnlyList<string> orderIds,
+        CancellationToken cancellationToken)
+    {
+        decimal? saleFeeTotal = null;
+        var shipmentIds = new HashSet<long>();
+
+        foreach (var orderId in orderIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var orderJson = await TryObterPedidoPorIdAsync(orderId, cancellationToken);
+            if (string.IsNullOrWhiteSpace(orderJson))
+                continue;
+
+            using var doc = JsonDocument.Parse(orderJson);
+            var root = doc.RootElement;
+
+            saleFeeTotal = SomarNullable(saleFeeTotal, ExtrairSaleFeeDoPedido(root));
+
+            if (root.TryGetProperty("shipping", out var shipping)
+                && TryGetInt64(shipping, "id") is long shipId and > 0)
+                shipmentIds.Add(shipId);
+        }
+
+        decimal? orderCostTotal = null;
+        decimal? listCostTotal = null;
+        decimal? shippingCostTotal = null;
+
+        foreach (var shipId in shipmentIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var (oc, lc, sc) = await ObterCustosDoShipmentAsync(shipId, cancellationToken);
+            orderCostTotal = SomarNullable(orderCostTotal, oc);
+            listCostTotal = SomarNullable(listCostTotal, lc);
+            shippingCostTotal = SomarNullable(shippingCostTotal, sc);
+        }
+
+        return (saleFeeTotal, orderCostTotal, listCostTotal, shippingCostTotal);
+    }
+
+    private static decimal? SomarNullable(decimal? acumulado, decimal? valor) =>
+        valor.HasValue ? (acumulado ?? 0m) + valor.Value : acumulado;
+
+    private async Task<(decimal? OrderCost, decimal? ListCost, decimal? ShippingCost)> ObterCustosDoShipmentAsync(
+        long shipmentId,
+        CancellationToken cancellationToken)
+    {
+        decimal? orderCost = null;
+        decimal? listCost = null;
+        decimal? shippingCostField = null;
+
+        var shipmentJson = await TryGetShipmentJsonAsync(shipmentId, formatoNovo: true, cancellationToken)
+            ?? await TryGetShipmentJsonAsync(shipmentId, formatoNovo: false, cancellationToken);
+        if (!string.IsNullOrWhiteSpace(shipmentJson))
+            ExtrairCustosDoShipmentJson(shipmentJson, ref orderCost, ref listCost, ref shippingCostField);
+
+        if (!listCost.HasValue)
+            listCost = await ObterListCostDeShipmentCostsAsync(shipmentId, cancellationToken);
+
+        return (orderCost, listCost, shippingCostField);
     }
 
     private async Task<(decimal? SaleFee, decimal? OrderCost, decimal? ListCost, decimal? ShippingCost)> CalcularCustosDeJsonPedidoAsync(
@@ -237,21 +307,10 @@ public class MercadoLivreApiClient
         decimal? listCost = null;
         decimal? shippingCostField = null;
 
-        var shipId = root.TryGetProperty("shipping", out var shipping)
-            ? TryGetInt64(shipping, "id")
-            : null;
-
-        if (shipId is { } sid && sid > 0)
+        if (root.TryGetProperty("shipping", out var shipping)
+            && TryGetInt64(shipping, "id") is long shipId and > 0)
         {
-            var shipmentJson = await TryGetShipmentJsonAsync(sid, formatoNovo: true, cancellationToken)
-                ?? await TryGetShipmentJsonAsync(sid, formatoNovo: false, cancellationToken);
-            if (!string.IsNullOrWhiteSpace(shipmentJson))
-            {
-                ExtrairCustosDoShipmentJson(shipmentJson, ref orderCost, ref listCost, ref shippingCostField);
-            }
-
-            if (!listCost.HasValue)
-                listCost ??= await ObterListCostDeShipmentCostsAsync(sid, cancellationToken);
+            (orderCost, listCost, shippingCostField) = await ObterCustosDoShipmentAsync(shipId, cancellationToken);
         }
 
         return (saleFee, orderCost, listCost, shippingCostField);

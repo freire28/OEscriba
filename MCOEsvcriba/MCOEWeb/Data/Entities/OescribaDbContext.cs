@@ -60,6 +60,10 @@ public class OescribaDbContext : DbContext
             entity.Property(e => e.IdNotaFiscal)
                 .HasColumnName("id_nota_fiscal")
                 .HasMaxLength(30);
+
+            entity.Property(e => e.Situacao)
+                .HasColumnName("Situacao")
+                .HasMaxLength(50);
         });
 
         modelBuilder.Entity<NotaFiscal>(entity =>

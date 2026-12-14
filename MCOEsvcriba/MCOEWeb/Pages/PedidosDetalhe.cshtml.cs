@@ -14,6 +14,7 @@ public class PedidosDetalheModel : PageModel
     public int Cid { get; set; }
 
     public LinhaConsolidadoMc? Linha { get; private set; }
+    public List<ItemPedidoDetalhe> Itens { get; private set; } = new();
     public string? Erro { get; private set; }
 
     public async Task<IActionResult> OnGetAsync(CancellationToken cancellationToken)
@@ -26,7 +27,12 @@ public class PedidosDetalheModel : PageModel
 
         Linha = await _pedidos.ObterLinhaPorIdConsolidacaoAsync(Cid, cancellationToken);
         if (Linha is null)
+        {
             Erro = "Registro não encontrado.";
+            return Page();
+        }
+
+        Itens = await _pedidos.ObterItensPorIdConsolidacaoAsync(Cid, cancellationToken);
         return Page();
     }
 }

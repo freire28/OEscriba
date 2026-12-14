@@ -31,6 +31,19 @@ public sealed class LinhaConsolidadoMc
     public DateTime? DataPedido { get; init; }
 }
 
+/// <summary>Item de <c>ItensPedido</c> para a tela de detalhe do consolidado.</summary>
+public sealed class ItemPedidoDetalhe
+{
+    public string? Codigo { get; init; }
+    public string? Descricao { get; init; }
+    public string? Unidade { get; init; }
+    public decimal? Quantidade { get; init; }
+    public decimal? ValorUnitario { get; init; }
+    public decimal? TotalLinha { get; init; }
+    public decimal? PrecoCustoUnitario { get; init; }
+    public decimal? PrecoCustoLinha { get; init; }
+}
+
 public class PedidosConsolidadoService
 {
     private readonly OescribaDbContext _db;
@@ -111,6 +124,78 @@ public class PedidosConsolidadoService
             return null;
         var linhas = await MontarLinhasComMargemAsync(new List<ConsolidadoVendas> { c }, cancellationToken);
         return linhas.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Itens de <c>ItensPedido</c> ligados à consolidação (nota → pedido Tiny → ID_PEDIDO interno).
+    /// </summary>
+    public async Task<List<ItemPedidoDetalhe>> ObterItensPorIdConsolidacaoAsync(
+        int idConsolidacao,
+        CancellationToken cancellationToken = default)
+    {
+        var idNota = await _db.ConsolidadoVendas.AsNoTracking()
+            .Where(c => c.IdConsolidacao == idConsolidacao)
+            .Select(c => (int?)c.IdNota)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (idNota is null)
+            return new List<ItemPedidoDetalhe>();
+
+        var idTinyPedido = await _db.NotasFiscais.AsNoTracking()
+            .Where(n => n.IdNotaFiscal == idNota.Value)
+            .Select(n => (n.IdPedido ?? "").Trim())
+            .FirstOrDefaultAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(idTinyPedido))
+            return new List<ItemPedidoDetalhe>();
+
+        var idPedidoInterno = await _db.Pedidos.AsNoTracking()
+            .Where(p => p.IdTiny == idTinyPedido)
+            .Select(p => (long?)p.IdPedido)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (idPedidoInterno is null)
+            return new List<ItemPedidoDetalhe>();
+
+        var itens = await _db.ItensPedidos.AsNoTracking()
+            .Where(i => i.IdPedido == idPedidoInterno.Value)
+            .OrderBy(i => i.Id)
+            .ToListAsync(cancellationToken);
+        if (itens.Count == 0)
+            return new List<ItemPedidoDetalhe>();
+
+        var idsProdutoTiny = itens
+            .Where(i => i.IdProduto.HasValue)
+            .Select(i => i.IdProduto!.Value.ToString(CultureInfo.InvariantCulture))
+            .Distinct()
+            .ToList();
+
+        var custoPorProduto = idsProdutoTiny.Count == 0
+            ? new Dictionary<string, decimal>(StringComparer.Ordinal)
+            : await _db.Produtos.AsNoTracking()
+                .Where(p => idsProdutoTiny.Contains(p.IdProdutoTiny))
+                .ToDictionaryAsync(p => p.IdProdutoTiny, p => p.PrecoCusto, StringComparer.Ordinal, cancellationToken);
+
+        return itens.Select(i =>
+        {
+            var qtd = i.Quantidade ?? 0m;
+            decimal? custoUnitario = null;
+            if (i.IdProduto.HasValue)
+            {
+                var chave = i.IdProduto.Value.ToString(CultureInfo.InvariantCulture);
+                if (custoPorProduto.TryGetValue(chave, out var custo))
+                    custoUnitario = custo;
+            }
+
+            return new ItemPedidoDetalhe
+            {
+                Codigo = i.Codigo,
+                Descricao = i.Descricao,
+                Unidade = i.Unidade,
+                Quantidade = i.Quantidade,
+                ValorUnitario = i.ValorUnitario,
+                TotalLinha = i.ValorUnitario.HasValue ? i.ValorUnitario.Value * qtd : null,
+                PrecoCustoUnitario = custoUnitario,
+                PrecoCustoLinha = custoUnitario.HasValue ? custoUnitario.Value * qtd : null
+            };
+        }).ToList();
     }
 
     public async Task<List<string>> ObterUfsDisponiveisAsync(CancellationToken cancellationToken = default)
@@ -389,6 +474,9 @@ public static class PedidosViewFormat
 
     public static string DataPedido(DateTime? valor) =>
         valor.HasValue ? valor.Value.ToString("dd/MM/yyyy", CultureInfo.GetCultureInfo("pt-BR")) : "-";
+
+    public static string Quantidade(decimal? valor) =>
+        valor.HasValue ? valor.Value.ToString("N2", CultureInfo.GetCultureInfo("pt-BR")) : "-";
 
     public static string? RowClassMc(decimal? mc) =>
         mc is < 0m ? "table-danger" : null;
